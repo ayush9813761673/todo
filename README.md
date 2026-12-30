@@ -13,3 +13,7 @@ blood build -o todo        # build the program
 ```
 
 The list is kept in `~/.todo.json`. Use `--file PATH` (before the command) or `TODO_FILE` for another one.
+
+## License
+
+[MIT](LICENSE)
