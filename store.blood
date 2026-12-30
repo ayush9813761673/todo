@@ -1,0 +1,102 @@
+/// The to-do list and the JSON file it lives in.
+namespace todo
+
+/// One thing to do.
+@derive(std.Json, Eq, Show)
+pub struct Item {
+    pub id: u64
+    pub text: str
+    pub done: bool = false
+}
+
+/// The whole list. `next_id` only grows, so a removed item's number is never reused.
+@derive(std.Json, Eq, Show)
+pub struct List {
+    pub next_id: u64 = 1
+    pub items: Vec<Item>
+}
+
+/// No item has this number.
+@derive(Copy, Eq, Show)
+pub struct NoSuchItem { pub id: u64 }
+
+/// An item needs some text.
+@derive(Copy, Eq, Show)
+pub struct EmptyText {}
+
+/// A command that changes items was given no numbers.
+@derive(Copy, Eq, Show)
+pub struct NoIds {}
+
+/// The file exists but does not hold a to-do list.
+@derive(Eq, Show)
+pub struct BadFile { pub path: str, pub why: str }
+
+pub fn List.new() -> List { List { next_id: 1, items: [] } }
+
+/// Adds `text` on one line and returns its number.
+pub fn List.add(mut l: List, text: str) -> u64 fails { EmptyText } {
+    let line = text.replace("\n", " ").trim()
+    if line.is_empty() { fail EmptyText {} }
+    let id = l.next_id
+    l.items.push(Item { id, text: line })
+    l.next_id += 1
+    id
+}
+
+priv fn index_of(l: List, id: u64) -> u64 fails { NoSuchItem } {
+    for i in 0..l.items.len() {
+        if l.items[i].id == id { return i }
+    }
+    fail NoSuchItem { id }
+}
+
+priv fn need_ids(ids: Vec<u64>) fails { NoIds } {
+    if ids.is_empty() { fail NoIds {} }
+}
+
+/// Marks every item in `ids` as done, or as not done.
+pub fn List.mark(mut l: List, ids: Vec<u64>, done: bool) fails { NoSuchItem, NoIds } {
+    need_ids(ids)?
+    for id in ids {
+        let i = index_of(l, id)?
+        l.items[i].done = done
+    }
+}
+
+/// Removes every item in `ids`.
+pub fn List.drop_items(mut l: List, ids: Vec<u64>) fails { NoSuchItem, NoIds } {
+    need_ids(ids)?
+    for id in ids { let _ = index_of(l, id)? }
+    l.items.retain { item => !ids.contains(item.id) }
+}
+
+/// Removes the finished items and returns how many there were.
+pub fn List.clear_done(mut l: List) -> u64 {
+    let before = l.items.len()
+    l.items.retain { item => !item.done }
+    before - l.items.len()
+}
+
+/// Reads the list at `path`. A missing file is an empty list; an unreadable one is a failure, so
+/// that saving never overwrites it.
+pub fn load(path: str) -> List needs { std.sys.Fs } fails { std.sys.IoError, BadFile } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return List.new(),
+        std.Malformed { at } => fail BadFile { path: path.clone(), why: "not UTF-8 at byte $at" },
+        _ => ?,
+    }
+    try {
+        std.json.decode<List>(text)?
+    } catch {
+        std.json.Bad { at, expected, .. } => fail BadFile { path: path.clone(), why: "expected $expected at byte $at" },
+    }
+}
+
+/// Replaces the file at `path` in one step, so an interrupted save leaves the old list.
+pub fn save(l: List, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode_pretty(l)
+    std.sys.Fs.write_atomic(path, "$text\n")?
+}

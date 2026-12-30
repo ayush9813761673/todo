@@ -1,0 +1,104 @@
+/// A small to-do list for the terminal.
+namespace todo
+
+/// Keep a to-do list in a JSON file.
+@derive(cli.Command)
+pub struct Cli {
+    @cli.Command(short: "f", env: "TODO_FILE", value_name: "PATH", help: "The list to use (default: ~/.todo.json)")
+    pub file: Option<str>
+    pub command: Command
+}
+
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(help: "Add an item")
+    Add {
+        @cli.Command(positional: true, value_name: "TEXT", help: "What to do")
+        words: Vec<str>
+    }
+    @cli.Command(help: "Show what is left to do")
+    List {
+        @cli.Command(short: "a", help: "Show finished items too")
+        all: bool
+    }
+    @cli.Command(help: "Mark items as done")
+    Done {
+        @cli.Command(positional: true, value_name: "ID", help: "The items' numbers")
+        ids: Vec<u64>
+    }
+    @cli.Command(help: "Mark items as not done")
+    Undo {
+        @cli.Command(positional: true, value_name: "ID", help: "The items' numbers")
+        ids: Vec<u64>
+    }
+    @cli.Command(help: "Remove items")
+    Rm {
+        @cli.Command(positional: true, value_name: "ID", help: "The items' numbers")
+        ids: Vec<u64>
+    }
+    @cli.Command(help: "Remove every finished item")
+    Clear
+}
+
+/// The list as text, one item per line.
+pub fn render(l: List, all: bool) -> str {
+    let out = ""
+    let left: u64 = 0
+    for item in l.items {
+        if !item.done { left += 1 }
+        if all || !item.done {
+            let box = if item.done { "[x]" } else { "[ ]" }
+            out.push("$box ${item.id}  ${item.text}\n")
+        }
+    }
+    out.push("$left left to do\n")
+    out
+}
+
+priv fn default_path() -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? ".", ".todo.json")
+}
+
+/// Runs one command against the list at `path`. Nothing is saved when it fails.
+pub fn run(command: Command, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, BadFile, NoSuchItem, NoIds, EmptyText } {
+    let l = load(path)?
+    let message = match command {
+        .Add(words) => {
+            let id = l.add(std.text.join(words, " "))?
+            "added $id\n"
+        }
+        .List(all) => {
+            std.sys.Stdio.write_out(render(l, all))?
+            return
+        }
+        .Done(ids) => { l.mark(ids, true)?; render(l, false) }
+        .Undo(ids) => { l.mark(ids, false)?; render(l, false) }
+        .Rm(ids) => { l.drop_items(ids)?; render(l, false) }
+        .Clear => {
+            let n = l.clear_done()
+            "removed $n finished\n"
+        }
+    }
+    save(l, path)?
+    std.sys.Stdio.write_out(message)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = cli.try_parse_env_as<Cli>("todo", "0.1.0")?
+        run(args.command, args.file ?? default_path())?
+        0
+    } catch {
+        NoSuchItem { id } => complain("there is no item $id"),
+        NoIds {} => complain("which item? give its number"),
+        EmptyText {} => complain("an item needs some text"),
+        BadFile { path, why } => complain("$path is not a to-do list: $why"),
+        std.sys.IoError { path, kind } => complain("$path: $kind"),
+        u => cli.report(u),
+    }
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("todo: $message")
+    1
+}

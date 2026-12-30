@@ -1,0 +1,88 @@
+namespace todo
+
+priv const PATH: str = "/list.json"
+
+/// Runs `args` as a command line and returns what it printed.
+priv fn sh(args: Vec<str>) -> str needs { std.sys.Fs } fails { cli.Usage, std.sys.IoError, BadFile, NoSuchItem, NoIds, EmptyText, std.Malformed } {
+    let parsed = cli.parse<Cli>(args)?
+    provide { std.sys.Stdio.Capture } {
+        run(parsed.command, PATH)?
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+test "add, finish, undo, remove and clear" {
+    provide { std.sys.MemFs } {
+        assert sh(["list"])? == "0 left to do\n"
+        assert sh(["add", "buy", "milk"])? == "added 1\n"
+        assert sh(["add", "call Ana"])? == "added 2\n"
+        assert sh(["done", "1"])? == "[ ] 2  call Ana\n1 left to do\n"
+        assert sh(["list", "--all"])? == "[x] 1  buy milk\n[ ] 2  call Ana\n1 left to do\n"
+        assert sh(["undo", "1"])? == "[ ] 1  buy milk\n[ ] 2  call Ana\n2 left to do\n"
+        assert sh(["rm", "2"])? == "[ ] 1  buy milk\n1 left to do\n"
+        assert sh(["done", "1"])? == "0 left to do\n"
+        assert sh(["clear"])? == "removed 1 finished\n"
+        assert load(PATH)?.items.len() == 0
+    }
+}
+
+test "a removed number is not used again" {
+    provide { std.sys.MemFs } {
+        let _ = sh(["add", "a"])?
+        let _ = sh(["rm", "1"])?
+        assert sh(["add", "b"])? == "added 2\n"
+    }
+}
+
+/// The number `args` fails to find, or 0 when it succeeds.
+priv fn missing(args: Vec<str>) -> u64 needs { std.sys.Fs } fails { cli.Usage, std.sys.IoError, BadFile, NoIds, EmptyText, std.Malformed } {
+    try { let _ = sh(args)?; 0 } catch { NoSuchItem { id } => id, _ => ? }
+}
+
+test "an unknown number fails and saves nothing" {
+    provide { std.sys.MemFs } {
+        let _ = sh(["add", "a"])?
+        let before = std.sys.Fs.read_text(PATH)?
+        assert missing(["done", "1", "9"])? == 9
+        assert missing(["rm", "1", "9"])? == 9
+        assert std.sys.Fs.read_text(PATH)? == before
+    }
+}
+
+test "changing items needs at least one number" {
+    provide { std.sys.MemFs } {
+        for verb in ["done", "undo", "rm"] {
+            let caught = try { let _ = sh([verb.clone()])?; false } catch { NoIds {} => true, _ => ? }
+            assert caught
+        }
+    }
+}
+
+test "a damaged file is reported and left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text(PATH, "not json")?
+        let caught = try { let _ = sh(["add", "a"])?; false } catch { BadFile { .. } => true, _ => ? }
+        assert caught
+        assert std.sys.Fs.read_text(PATH)? == "not json"
+    }
+}
+
+test "text is kept to one line and can't be blank" {
+    let l = List.new()
+    let _ = l.add(" a\nb ")?
+    assert l.items[0].text == "a b"
+    assert (try l.add("  ")).is_err()
+    assert l.next_id == 2
+}
+
+test "any list survives a save and a load" (seed: u64, mut random: std.Tape) {
+    provide { std.sys.MemFs } {
+        let l = List.new()
+        for _ in 0..random.pick(8) {
+            let id = l.add("say \"hi\" \\ ${random.pick(1000)} é")?
+            if random.pick(2) == 1 { l.mark([id], true)? }
+        }
+        save(l, PATH)?
+        assert load(PATH)? == l
+    }
+}
